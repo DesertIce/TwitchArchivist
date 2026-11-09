@@ -279,6 +279,7 @@ public class EventSubConduitCleanupTests
     {
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ReconcileAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task RestartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
@@ -310,6 +311,7 @@ public class EventSubConduitCleanupTests
             return Task.CompletedTask;
         }
 
+        public Task RestartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 

@@ -25,11 +25,18 @@ internal static class UiBadges
     {
         "connected" => "success",
         "reconnected" => "success",
+        "conduit-connected" => "success",
         "connecting" => "warn",
+        "reconnecting" => "warn",
+        "conduit-connecting" => "warn",
+        "conduit-reconnecting" => "warn",
         "awaiting-authorization" => "warn",
         "not-configured" => "neutral",
         "disconnected" => "danger",
         "error" => "danger",
+        "conduit-shard-disconnected" => "danger",
+        "conduit-shard-disabled" => "danger",
+        "conduit-error" => "danger",
         _ => "neutral"
     };
 

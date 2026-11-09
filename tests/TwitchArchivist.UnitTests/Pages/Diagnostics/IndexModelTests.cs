@@ -31,7 +31,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment())
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector())
         {
             Input = input
         };
@@ -58,7 +59,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment())
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector())
         {
             Input = new IndexModel.InputModel
             {
@@ -92,7 +94,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment())
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector())
         {
             Input = input
         };
@@ -120,7 +123,8 @@ public class IndexModelTests
             }),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment());
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector());
 
         model.OnGet();
 
@@ -148,7 +152,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment());
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector());
 
         Assert.Equal("conduit-websocket", model.RuntimeStatus.EventSubTransportMode);
         Assert.Equal("conduit-123", model.RuntimeStatus.EventSubConduitId);
@@ -179,7 +184,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment());
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector());
 
         var result = await model.OnPostInstallDownloaderAsync(CancellationToken.None);
 
@@ -202,7 +208,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment())
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector())
         {
             Input = new IndexModel.InputModel
             {
@@ -233,7 +240,8 @@ public class IndexModelTests
             new FakeOptionsMonitor(new DownloaderOptions()),
             new FakeTwitchOptionsMonitor(new TwitchOptions()),
             new FakeTwitchDownloaderBinaryVerifier(),
-            new FakeHostEnvironment())
+            new FakeHostEnvironment(),
+            new FakeEventSubReconnector())
         {
             Input = new IndexModel.InputModel
             {
@@ -248,6 +256,44 @@ public class IndexModelTests
         Assert.False(model.ModelState.IsValid);
         Assert.Null(writer.SavedClientId);
         Assert.Null(writer.SavedClientSecret);
+    }
+
+    [Theory]
+    [InlineData(true, "eventsub-reconnected")]
+    [InlineData(false, "eventsub-reconnect-failed")]
+    public async Task OnPostReconnectEventSubAsync_ReconnectsAndRedirectsWithOutcome(bool reconnectSucceeds, string expectedStatus)
+    {
+        var writer = new FakeDownloaderConfigurationWriter();
+        var reconnector = new FakeEventSubReconnector { Result = reconnectSucceeds };
+        var model = new IndexModel(
+            new RuntimeStatusStore(),
+            writer,
+            writer,
+            new FakeManagedTwitchDownloaderInstaller(),
+            new FakeOptionsMonitor(new DownloaderOptions()),
+            new FakeTwitchOptionsMonitor(new TwitchOptions()),
+            new FakeTwitchDownloaderBinaryVerifier(),
+            new FakeHostEnvironment(),
+            reconnector);
+
+        var result = await model.OnPostReconnectEventSubAsync(CancellationToken.None);
+
+        var redirect = Assert.IsType<RedirectToPageResult>(result);
+        Assert.Equal("/Diagnostics/Index", redirect.PageName);
+        Assert.Equal(1, reconnector.CallCount);
+        Assert.Equal(expectedStatus, model.SaveStatus);
+    }
+
+    private sealed class FakeEventSubReconnector : IEventSubReconnector
+    {
+        public bool Result { get; init; } = true;
+        public int CallCount { get; private set; }
+
+        public Task<bool> ReconnectAsync(CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult(Result);
+        }
     }
 
     private sealed class FakeDownloaderConfigurationWriter : IDownloaderConfigurationWriter, ITwitchApplicationConfigurationWriter

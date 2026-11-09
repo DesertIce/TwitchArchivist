@@ -48,7 +48,22 @@
 </section>
 
 <section class="panel">
-    <h2>EventSub</h2>
+    <div class="panel-header-row">
+        <h2>EventSub</h2>
+        <form method="post">
+            <button type="submit" asp-page-handler="ReconnectEventSub" class="button-ghost">Reconnect EventSub</button>
+        </form>
+    </div>
+
+    @if (string.Equals(Model.SaveStatus, TwitchArchivist.Pages.Diagnostics.IndexModel.SaveStatusEventSubReconnected, StringComparison.Ordinal))
+    {
+        <p class="field-hint success">EventSub reconnected.</p>
+    }
+    else if (string.Equals(Model.SaveStatus, TwitchArchivist.Pages.Diagnostics.IndexModel.SaveStatusEventSubReconnectFailed, StringComparison.Ordinal))
+    {
+        <p class="field-hint error">EventSub reconnect failed. Check the connection state below and the <a asp-page="/Logs/Index">logs</a> for details.</p>
+    }
+
     <dl class="kv-card">
         <dt>Connection state</dt>
         <dd><span class="badge @UiBadges.EventSubBadgeClass(Model.RuntimeStatus.EventSubConnectionState)" id="runtime-eventsub-state">@Model.RuntimeStatus.EventSubConnectionState</span></dd>

@@ -75,11 +75,15 @@ if (string.Equals(
     "conduit-websocket",
     StringComparison.OrdinalIgnoreCase))
 {
-    builder.Services.AddHostedService<TwitchEventSubConduitHostedService>();
+    builder.Services.AddSingleton<TwitchEventSubConduitHostedService>();
+    builder.Services.AddSingleton<IEventSubReconnector>(serviceProvider => serviceProvider.GetRequiredService<TwitchEventSubConduitHostedService>());
+    builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<TwitchEventSubConduitHostedService>());
 }
 else
 {
-    builder.Services.AddHostedService<TwitchEventSubHostedService>();
+    builder.Services.AddSingleton<TwitchEventSubHostedService>();
+    builder.Services.AddSingleton<IEventSubReconnector>(serviceProvider => serviceProvider.GetRequiredService<TwitchEventSubHostedService>());
+    builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<TwitchEventSubHostedService>());
 }
 builder.Services.AddHostedService<ArchiveJobWorker>();
 

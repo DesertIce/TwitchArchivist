@@ -7,7 +7,7 @@ public class TwitchEventSubConduitHostedService(
     EventSubConduitCleanupService cleanupService,
     IEventSubSubscriptionSynchronizer subscriptionSynchronizer,
     ILogger<TwitchEventSubConduitHostedService> logger,
-    Microsoft.Extensions.Options.IOptions<TwitchOptions> twitchOptions) : IHostedService
+    Microsoft.Extensions.Options.IOptions<TwitchOptions> twitchOptions) : IHostedService, IEventSubReconnector
 {
     private readonly TimeSpan _reconcileInterval = TimeSpan.FromSeconds(Math.Max(1, twitchOptions.Value.EventSubConduitReconcileIntervalSeconds));
     private CancellationTokenSource? _cancellationTokenSource;
@@ -40,6 +40,28 @@ public class TwitchEventSubConduitHostedService(
         }
 
         await conduitCoordinator.StopAsync(cancellationToken);
+    }
+
+    public async Task<bool> ReconnectAsync(CancellationToken cancellationToken)
+    {
+        logger.LogInformation("Manual EventSub conduit reconnect requested");
+        try
+        {
+            await conduitCoordinator.RestartAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Manual EventSub conduit reconnect failed");
+            return false;
+        }
+
+        await EnsureSubscriptionsSafeAsync(cancellationToken);
+        logger.LogInformation("Manual EventSub conduit reconnect completed");
+        return true;
     }
 
     private async Task RunCleanupLoopAsync(CancellationToken cancellationToken)

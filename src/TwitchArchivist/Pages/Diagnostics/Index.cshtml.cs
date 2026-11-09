@@ -17,11 +17,14 @@ public class IndexModel(
     IOptionsMonitor<DownloaderOptions> downloaderOptions,
     IOptionsMonitor<TwitchOptions> twitchOptions,
     ITwitchDownloaderBinaryVerifier twitchDownloaderBinaryVerifier,
-    IHostEnvironment hostEnvironment) : PageModel
+    IHostEnvironment hostEnvironment,
+    IEventSubReconnector eventSubReconnector) : PageModel
 {
     public const string SaveStatusDownloaderSaved = "saved";
     public const string SaveStatusDownloaderInstalled = "installed";
     public const string SaveStatusTwitchSaved = "twitch-saved";
+    public const string SaveStatusEventSubReconnected = "eventsub-reconnected";
+    public const string SaveStatusEventSubReconnectFailed = "eventsub-reconnect-failed";
 
     public RuntimeStatusStore RuntimeStatus => runtimeStatusStore;
 
@@ -117,6 +120,14 @@ public class IndexModel(
             cancellationToken);
 
         SaveStatus = SaveStatusTwitchSaved;
+        return RedirectToPage("/Diagnostics/Index", new { saveStatus = SaveStatus });
+    }
+
+    public async Task<IActionResult> OnPostReconnectEventSubAsync(CancellationToken cancellationToken)
+    {
+        var reconnected = await eventSubReconnector.ReconnectAsync(cancellationToken);
+
+        SaveStatus = reconnected ? SaveStatusEventSubReconnected : SaveStatusEventSubReconnectFailed;
         return RedirectToPage("/Diagnostics/Index", new { saveStatus = SaveStatus });
     }
 

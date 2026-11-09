@@ -311,6 +311,108 @@ public class TwitchEventSubHostedServiceTests
         Assert.Contains("session-1", subscriptionSynchronizer.SessionIds);
     }
 
+    [Fact]
+    public async Task ManualReconnectResetsConnectedSocketAndReconnects()
+    {
+        await using var database = await CreateDatabaseAsync();
+        var websocketClient = new FakeEventSubWebsocketClient();
+        var subscriptionSynchronizer = new CountingSubscriptionSynchronizer();
+        var runtimeStatusStore = new RuntimeStatusStore();
+        var service = CreateService(
+            database.Services,
+            websocketClient,
+            subscriptionSynchronizer: subscriptionSynchronizer,
+            runtimeStatusStore: runtimeStatusStore,
+            monitorInterval: TimeSpan.FromSeconds(10));
+
+        await service.StartAsync(CancellationToken.None);
+        await websocketClient.WaitForConnectCountAsync(1, TimeSpan.FromSeconds(3));
+
+        var reconnected = await service.ReconnectAsync(CancellationToken.None);
+        var connectionStateAfterReconnect = runtimeStatusStore.EventSubConnectionState;
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.True(reconnected);
+        Assert.Equal(["connect-1", "disconnect", "reconnect-1"], websocketClient.Operations.Take(3).ToArray());
+        Assert.Contains("session-1-r1", subscriptionSynchronizer.SessionIds);
+        Assert.Equal("reconnected", connectionStateAfterReconnect);
+    }
+
+    [Fact]
+    public async Task ManualReconnectBypassesRetryBackoffAfterFailedConnect()
+    {
+        await using var database = await CreateDatabaseAsync();
+        var websocketClient = new FakeEventSubWebsocketClient
+        {
+            FailNextConnect = true
+        };
+        var options = Options.Create(new TwitchOptions
+        {
+            EventSubMonitorIntervalSeconds = 1,
+            EventSubRetryBaseDelaySeconds = 300,
+            EventSubRetryMaxDelaySeconds = 600,
+            EventSubSubscriptionSyncIntervalSeconds = 60
+        });
+        var service = new TwitchEventSubHostedService(
+            websocketClient,
+            new StubAccessTokenProvider(),
+            new CountingSubscriptionSynchronizer(),
+            CreateNotificationProcessor(database.Services, new NoOpArchiveJobQueue()),
+            new RuntimeStatusStore(),
+            NullLogger<TwitchEventSubHostedService>.Instance,
+            options,
+            TimeProvider.System,
+            TimeSpan.FromMilliseconds(50));
+
+        await service.StartAsync(CancellationToken.None);
+        await WaitForOperationAsync(websocketClient, "connect-failed", TimeSpan.FromSeconds(3));
+
+        var reconnected = await service.ReconnectAsync(CancellationToken.None);
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.True(reconnected);
+        Assert.Equal(1, websocketClient.ConnectCount);
+        Assert.Contains("connect-1", websocketClient.Operations);
+    }
+
+    [Fact]
+    public async Task ManualReconnectReturnsFalseWhenUserAuthorizationIsMissing()
+    {
+        await using var database = await CreateDatabaseAsync();
+        var websocketClient = new FakeEventSubWebsocketClient();
+        var runtimeStatusStore = new RuntimeStatusStore();
+        var service = CreateService(
+            database.Services,
+            websocketClient,
+            accessTokenProvider: new StubAccessTokenProvider { UserToken = null },
+            runtimeStatusStore: runtimeStatusStore,
+            monitorInterval: TimeSpan.FromSeconds(10));
+
+        await service.StartAsync(CancellationToken.None);
+        var reconnected = await service.ReconnectAsync(CancellationToken.None);
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.False(reconnected);
+        Assert.Equal(0, websocketClient.ConnectCount);
+        Assert.Equal("awaiting-authorization", runtimeStatusStore.EventSubConnectionState);
+    }
+
+    private static async Task WaitForOperationAsync(FakeEventSubWebsocketClient websocketClient, string operation, TimeSpan timeout)
+    {
+        var startedAt = DateTime.UtcNow;
+        while (DateTime.UtcNow - startedAt < timeout)
+        {
+            if (websocketClient.Operations.Contains(operation))
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException($"Timed out waiting for websocket operation {operation}.");
+    }
+
     private static async Task<TestDatabase> CreateDatabaseAsync()
     {
         var connection = new SqliteConnection("Data Source=:memory:");
@@ -334,7 +436,8 @@ public class TwitchEventSubHostedServiceTests
         IEventSubSubscriptionSynchronizer? subscriptionSynchronizer = null,
         ITwitchAccessTokenProvider? accessTokenProvider = null,
         ILogger<TwitchEventSubHostedService>? logger = null,
-        TimeSpan? monitorInterval = null)
+        TimeSpan? monitorInterval = null,
+        RuntimeStatusStore? runtimeStatusStore = null)
     {
         var options = Options.Create(new TwitchOptions
         {
@@ -353,7 +456,7 @@ public class TwitchEventSubHostedServiceTests
                 NullLogger<EventSubSubscriptionSynchronizer>.Instance,
                 Options.Create(new TwitchOptions())),
             CreateNotificationProcessor(services, archiveJobQueue ?? new NoOpArchiveJobQueue()),
-            new RuntimeStatusStore(),
+            runtimeStatusStore ?? new RuntimeStatusStore(),
             logger ?? NullLogger<TwitchEventSubHostedService>.Instance,
             options,
             TimeProvider.System,
@@ -425,6 +528,7 @@ public class TwitchEventSubHostedServiceTests
         public int ConnectCount { get; private set; }
         public int ReconnectCount { get; private set; }
         public bool FailNextReconnectWithAlreadyStarted { get; set; }
+        public bool FailNextConnect { get; set; }
 
         public event Func<object?, EventSubConnectedEventArgs, Task>? Connected;
         public event Func<object?, EventSubDisconnectedEventArgs, Task>? Disconnected;
@@ -439,6 +543,13 @@ public class TwitchEventSubHostedServiceTests
         {
             lock (_gate)
             {
+                if (FailNextConnect)
+                {
+                    FailNextConnect = false;
+                    Operations.Add("connect-failed");
+                    throw new InvalidOperationException("connect failed");
+                }
+
                 if (_started)
                 {
                     throw new InvalidOperationException("The WebSocket has already been started.");
@@ -603,7 +714,8 @@ public class TwitchEventSubHostedServiceTests
         public string? BuildUserAuthorizationUrl(string state, string redirectUri) => null;
         public Task ExchangeAuthorizationCodeAsync(string code, string redirectUri, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<string?> GetAppAccessTokenAsync(CancellationToken cancellationToken) => Task.FromResult<string?>("app-token");
-        public Task<string?> GetUserAccessTokenAsync(CancellationToken cancellationToken) => Task.FromResult<string?>("user-token");
+        public string? UserToken { get; init; } = "user-token";
+        public Task<string?> GetUserAccessTokenAsync(CancellationToken cancellationToken) => Task.FromResult(UserToken);
         public Task<TwitchUserAuthorizationState> GetUserAuthorizationStateAsync(CancellationToken cancellationToken)
             => Task.FromResult(new TwitchUserAuthorizationState(false, false, "missing", null, false, null, null, null, null));
         public Task<TwitchUserAuthorizationState> ValidateUserAuthorizationAsync(CancellationToken cancellationToken)

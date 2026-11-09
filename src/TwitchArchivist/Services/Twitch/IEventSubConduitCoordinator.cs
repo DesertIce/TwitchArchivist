@@ -6,5 +6,7 @@ public interface IEventSubConduitCoordinator
 
     Task ReconcileAsync(CancellationToken cancellationToken);
 
+    Task RestartAsync(CancellationToken cancellationToken);
+
     Task StopAsync(CancellationToken cancellationToken);
 }

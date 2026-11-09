@@ -10,7 +10,7 @@ public class TwitchEventSubHostedService(
     ILogger<TwitchEventSubHostedService> logger,
     Microsoft.Extensions.Options.IOptions<TwitchOptions> twitchOptions,
     TimeProvider timeProvider,
-    TimeSpan? monitorInterval = null) : IHostedService
+    TimeSpan? monitorInterval = null) : IHostedService, IEventSubReconnector
 {
     private static readonly Uri EventSubEndpoint = new("wss://eventsub.wss.twitch.tv/ws");
     private readonly SemaphoreSlim _connectSync = new(1, 1);
@@ -94,6 +94,30 @@ public class TwitchEventSubHostedService(
         }
     }
 
+    public async Task<bool> ReconnectAsync(CancellationToken cancellationToken)
+    {
+        await _connectSync.WaitAsync(cancellationToken);
+        try
+        {
+            logger.LogInformation("Manual EventSub websocket reconnect requested");
+            _reconnectRequired = _reconnectRequired || _isConnected;
+            _isConnected = false;
+            _socketResetRequired = true;
+            _connectFailureCount = 0;
+            var connected = await ConnectCoreAsync(cancellationToken);
+            if (connected)
+            {
+                logger.LogInformation("Manual EventSub websocket reconnect completed");
+            }
+
+            return connected;
+        }
+        finally
+        {
+            _connectSync.Release();
+        }
+    }
+
     private async Task ConnectIfConfiguredAsync(CancellationToken cancellationToken)
     {
         if (_isConnected)
@@ -105,18 +129,30 @@ public class TwitchEventSubHostedService(
         await _connectSync.WaitAsync(cancellationToken);
         try
         {
-            if (_isConnected)
-            {
-                _nextConnectAttemptUtc = DateTimeOffset.MaxValue;
-                return;
-            }
+            await ConnectCoreAsync(cancellationToken);
+        }
+        finally
+        {
+            _connectSync.Release();
+        }
+    }
 
+    private async Task<bool> ConnectCoreAsync(CancellationToken cancellationToken)
+    {
+        if (_isConnected)
+        {
+            _nextConnectAttemptUtc = DateTimeOffset.MaxValue;
+            return true;
+        }
+
+        try
+        {
             var token = await accessTokenProvider.GetUserAccessTokenAsync(cancellationToken);
             if (string.IsNullOrWhiteSpace(token))
             {
                 runtimeStatusStore.UpdateEventSubConnectionState("awaiting-authorization");
                 _nextConnectAttemptUtc = timeProvider.GetUtcNow() + _monitorInterval;
-                return;
+                return false;
             }
 
             if (_socketResetRequired)
@@ -137,6 +173,7 @@ public class TwitchEventSubHostedService(
 
             _connectFailureCount = 0;
             _nextConnectAttemptUtc = DateTimeOffset.MaxValue;
+            return true;
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("already been started", StringComparison.OrdinalIgnoreCase))
         {
@@ -145,16 +182,14 @@ public class TwitchEventSubHostedService(
             ScheduleNextConnectAttempt();
             runtimeStatusStore.UpdateEventSubConnectionState("error");
             logger.LogWarning(ex, "EventSub websocket reconnect requires a client reset before the next connect attempt");
+            return false;
         }
         catch (Exception ex)
         {
             ScheduleNextConnectAttempt();
             runtimeStatusStore.UpdateEventSubConnectionState("error");
             logger.LogError(ex, "Failed to initialize the EventSub websocket connection");
-        }
-        finally
-        {
-            _connectSync.Release();
+            return false;
         }
     }
 

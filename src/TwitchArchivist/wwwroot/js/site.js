@@ -179,12 +179,19 @@
         switch (state) {
             case "connected":
             case "reconnected":
+            case "conduit-connected":
                 return "success";
             case "connecting":
+            case "reconnecting":
+            case "conduit-connecting":
+            case "conduit-reconnecting":
             case "awaiting-authorization":
                 return "warn";
             case "disconnected":
             case "error":
+            case "conduit-shard-disconnected":
+            case "conduit-shard-disabled":
+            case "conduit-error":
                 return "danger";
             case "not-configured":
                 return "neutral";
