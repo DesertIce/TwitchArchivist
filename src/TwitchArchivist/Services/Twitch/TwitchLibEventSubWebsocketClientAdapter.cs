@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using TwitchLib.EventSub.Websockets;
 
 namespace TwitchArchivist.Services.Twitch;
@@ -8,12 +7,12 @@ public sealed class TwitchLibEventSubWebsocketClientAdapter : IEventSubWebsocket
     private readonly IEventSubShardClient _primaryShardClient;
     private readonly Func<string, IEventSubShardClient> _shardClientFactory;
 
-    public TwitchLibEventSubWebsocketClientAdapter(EventSubWebsocketClient innerClient)
+    public TwitchLibEventSubWebsocketClientAdapter(EventSubWebsocketClient innerClient, ILoggerFactory loggerFactory)
         : this(
             new TwitchLibEventSubShardClient("primary", innerClient),
             shardKey => new TwitchLibEventSubShardClient(
                 shardKey,
-                new EventSubWebsocketClient(NullLoggerFactory.Instance)))
+                new EventSubWebsocketClient(loggerFactory)))
     {
     }
 

@@ -17,18 +17,26 @@ public class EventSubConduitCoordinator(
     TimeProvider timeProvider) : IEventSubConduitCoordinator
 {
     private static readonly Uri EventSubEndpoint = new("wss://eventsub.wss.twitch.tv/ws");
+    private static readonly TimeSpan ShardDisconnectTimeout = TimeSpan.FromSeconds(10);
     private readonly Dictionary<int, IEventSubShardClient> _shardClients = [];
     private readonly SemaphoreSlim _sync = new(1, 1);
-    private bool _started;
+
+    // _enabled: the conduit should be running (set by Start/Restart, cleared by Stop).
+    // _connected: the last full start completed. When enabled but not connected, reconcile re-runs the start.
+    private bool _enabled;
+    private bool _connected;
     private string? _lastShardAssignmentError;
     private DateTimeOffset? _lastRateLimitUtc;
+
+    public event Action? RepairRequested;
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         await _sync.WaitAsync(cancellationToken);
         try
         {
-            if (_started)
+            _enabled = true;
+            if (_connected)
             {
                 return;
             }
@@ -47,8 +55,10 @@ public class EventSubConduitCoordinator(
         try
         {
             logger.LogInformation("Restarting EventSub conduit shard connections");
+            _enabled = true;
             await DisconnectAllShardsAsync();
             await StartCoreAsync("conduit-reconnecting", cancellationToken);
+            logger.LogInformation("EventSub conduit shard connections restarted");
         }
         finally
         {
@@ -61,8 +71,16 @@ public class EventSubConduitCoordinator(
         await _sync.WaitAsync(cancellationToken);
         try
         {
-            if (!_started)
+            if (!_enabled)
             {
+                return;
+            }
+
+            if (!_connected)
+            {
+                logger.LogWarning("EventSub conduit is not connected; re-establishing shard connections");
+                await StartCoreAsync("conduit-reconnecting", cancellationToken);
+                logger.LogInformation("EventSub conduit shard connections re-established");
                 return;
             }
 
@@ -70,6 +88,8 @@ public class EventSubConduitCoordinator(
             var conduit = await ResolveExistingConduitAsync(cancellationToken);
             if (conduit is null)
             {
+                logger.LogWarning("No persisted EventSub conduit found; re-establishing the conduit");
+                await StartCoreAsync("conduit-reconnecting", cancellationToken);
                 return;
             }
 
@@ -77,6 +97,8 @@ public class EventSubConduitCoordinator(
                 .SingleOrDefault(x => string.Equals(x.Id, conduit.TwitchConduitId, StringComparison.Ordinal));
             if (remoteConduit is null)
             {
+                logger.LogWarning("EventSub conduit {ConduitId} no longer exists on Twitch; re-establishing the conduit", conduit.TwitchConduitId);
+                await StartCoreAsync("conduit-reconnecting", cancellationToken);
                 return;
             }
 
@@ -108,26 +130,57 @@ public class EventSubConduitCoordinator(
                 }
             }
 
+            foreach (var (shardId, shardClient) in _shardClients)
+            {
+                if (!shardClient.ConnectionState.IsConnected)
+                {
+                    shardsToRepair.Add(shardId);
+                }
+            }
+
             if (shardsToRepair.Count == 0 && _shardClients.Count == configuredShardCount)
+            {
+                runtimeStatusStore.UpdateEventSubConnectionState("conduit-connected");
+                await UpdateRuntimeStatusAsync(conduit.TwitchConduitId, configuredShardCount, remoteConduit.Shards, cancellationToken);
+                return;
+            }
+
+            if (shardsToRepair.Count == 0)
             {
                 await UpdateRuntimeStatusAsync(conduit.TwitchConduitId, configuredShardCount, remoteConduit.Shards, cancellationToken);
                 return;
             }
 
-            var repairedAssignments = new List<ConnectedShardAssignment>();
-            foreach (var shardId in shardsToRepair)
+            var shardIdsText = string.Join(", ", shardsToRepair.Order());
+            logger.LogWarning(
+                "Repairing EventSub conduit {ConduitId} shards {ShardIds}",
+                conduit.TwitchConduitId,
+                shardIdsText);
+            runtimeStatusStore.UpdateEventSubConnectionState("conduit-reconnecting");
+            try
             {
-                repairedAssignments.Add(await ReplaceShardAsync(shardId, cancellationToken));
+                var repairedAssignments = new List<ConnectedShardAssignment>(shardsToRepair.Count);
+                foreach (var shardId in shardsToRepair)
+                {
+                    repairedAssignments.Add(await ReplaceShardAsync(shardId, cancellationToken));
+                }
+
+                var untouchedShards = remoteConduit.Shards
+                    .Where(x => !int.TryParse(x.ShardId, out var shardId) || !shardsToRepair.Contains(shardId))
+                    .ToArray();
+                await AssignShardsAsync(conduit, repairedAssignments, cancellationToken, untouchedShards);
+            }
+            catch
+            {
+                runtimeStatusStore.UpdateEventSubConnectionState("conduit-error");
+                throw;
             }
 
-            if (repairedAssignments.Count > 0)
-            {
-                await AssignShardsAsync(conduit, repairedAssignments, cancellationToken);
-            }
-            else
-            {
-                await UpdateRuntimeStatusAsync(conduit.TwitchConduitId, configuredShardCount, remoteConduit.Shards, cancellationToken);
-            }
+            runtimeStatusStore.UpdateEventSubConnectionState("conduit-connected");
+            logger.LogInformation(
+                "Repaired EventSub conduit {ConduitId} shards {ShardIds}",
+                conduit.TwitchConduitId,
+                shardIdsText);
         }
         finally
         {
@@ -140,6 +193,7 @@ public class EventSubConduitCoordinator(
         await _sync.WaitAsync(cancellationToken);
         try
         {
+            _enabled = false;
             await DisconnectAllShardsAsync();
         }
         finally
@@ -158,11 +212,12 @@ public class EventSubConduitCoordinator(
             var connectedShards = await EnsureShardClientsAsync(conduit, configuredShardCount, cancellationToken);
             await AssignShardsAsync(conduit, connectedShards, cancellationToken);
 
-            _started = true;
+            _connected = true;
             runtimeStatusStore.UpdateEventSubConnectionState("conduit-connected");
         }
         catch
         {
+            _connected = false;
             runtimeStatusStore.UpdateEventSubConnectionState("conduit-error");
             throw;
         }
@@ -176,22 +231,24 @@ public class EventSubConduitCoordinator(
         }
 
         _shardClients.Clear();
-        _started = false;
+        _connected = false;
     }
 
     private async Task DetachAndDisconnectShardAsync(IEventSubShardClient shardClient)
     {
         shardClient.Disconnected -= OnShardDisconnectedAsync;
         shardClient.ShardDisabled -= OnShardDisabledAsync;
+        shardClient.ErrorOccurred -= OnShardErrorAsync;
         shardClient.StreamOnline -= notificationProcessor.HandleStreamOnlineAsync;
         shardClient.StreamOffline -= notificationProcessor.HandleStreamOfflineAsync;
 
         // DisconnectAsync is not tied to a caller token, so any failure here (including an internal
-        // cancellation) only means this client failed to close. Swallow it so cleanup of the remaining
-        // shards and the coordinator state reset always complete.
+        // cancellation or a close handshake that never completes on a dead socket) only means this
+        // client failed to close. Swallow it so cleanup of the remaining shards and the coordinator
+        // state reset always complete.
         try
         {
-            await shardClient.DisconnectAsync();
+            await shardClient.DisconnectAsync().WaitAsync(ShardDisconnectTimeout);
         }
         catch (Exception ex)
         {
@@ -297,11 +354,17 @@ public class EventSubConduitCoordinator(
         var shardClient = websocketClientFactory.CreateShardClient(shardId.ToString());
         shardClient.Disconnected += OnShardDisconnectedAsync;
         shardClient.ShardDisabled += OnShardDisabledAsync;
+        shardClient.ErrorOccurred += OnShardErrorAsync;
         shardClient.StreamOnline += notificationProcessor.HandleStreamOnlineAsync;
         shardClient.StreamOffline += notificationProcessor.HandleStreamOfflineAsync;
         _shardClients[shardId] = shardClient;
 
-        await shardClient.ConnectAsync(EventSubEndpoint);
+        var connected = await shardClient.ConnectAsync(EventSubEndpoint).WaitAsync(GetAssignmentTimeout(), cancellationToken);
+        if (!connected)
+        {
+            throw new InvalidOperationException($"EventSub shard {shardClient.ShardKey} failed to open its websocket connection.");
+        }
+
         var sessionId = await WaitForSessionIdAsync(shardClient, cancellationToken);
 
         return new ConnectedShardAssignment(shardId, sessionId, shardClient.ConnectionState.LastWelcomeUtc, "enabled");
@@ -310,7 +373,8 @@ public class EventSubConduitCoordinator(
     private async Task AssignShardsAsync(
         EventSubConduit conduit,
         IReadOnlyList<ConnectedShardAssignment> connectedShards,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<EventSubConduitShardRecord>? untouchedShards = null)
     {
         try
         {
@@ -321,7 +385,12 @@ public class EventSubConduitCoordinator(
 
             _lastShardAssignmentError = null;
             await PersistShardAssignmentsAsync(conduit, conduit.ShardCount, connectedShards, assignedShards, cancellationToken);
-            await UpdateRuntimeStatusAsync(conduit.TwitchConduitId, conduit.ShardCount, assignedShards, cancellationToken);
+
+            // Twitch only returns the shards in this update; on a partial repair, count the rest from the pre-repair state.
+            IReadOnlyList<EventSubConduitShardRecord> statusShards = untouchedShards is null
+                ? assignedShards
+                : [.. untouchedShards, .. assignedShards];
+            await UpdateRuntimeStatusAsync(conduit.TwitchConduitId, conduit.ShardCount, statusShards, cancellationToken);
         }
         catch (TwitchHelixRateLimitException)
         {
@@ -359,7 +428,7 @@ public class EventSubConduitCoordinator(
 
     private async Task<string> WaitForSessionIdAsync(IEventSubShardClient shardClient, CancellationToken cancellationToken)
     {
-        var timeout = TimeSpan.FromSeconds(Math.Max(1, twitchOptions.Value.EventSubConduitAssignmentTimeoutSeconds));
+        var timeout = GetAssignmentTimeout();
         var startedAt = timeProvider.GetUtcNow();
 
         while (timeProvider.GetUtcNow() - startedAt < timeout)
@@ -416,15 +485,37 @@ public class EventSubConduitCoordinator(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    private TimeSpan GetAssignmentTimeout()
+        => TimeSpan.FromSeconds(Math.Max(1, twitchOptions.Value.EventSubConduitAssignmentTimeoutSeconds));
+
     private Task OnShardDisconnectedAsync(object? sender, EventSubDisconnectedEventArgs args)
     {
+        logger.LogWarning(
+            "EventSub conduit shard {ShardKey} disconnected (session {SessionId}); requesting an immediate repair",
+            (sender as IEventSubShardClient)?.ShardKey,
+            args.SessionId);
         runtimeStatusStore.UpdateEventSubConnectionState("conduit-shard-disconnected");
+        RepairRequested?.Invoke();
         return Task.CompletedTask;
     }
 
     private Task OnShardDisabledAsync(object? sender, EventSubShardDisabledEventArgs args)
     {
+        logger.LogWarning(
+            "Twitch disabled EventSub conduit shard {ShardKey} (session {SessionId}); requesting an immediate repair",
+            args.ShardKey,
+            args.SessionId);
         runtimeStatusStore.UpdateEventSubConnectionState("conduit-shard-disabled");
+        RepairRequested?.Invoke();
+        return Task.CompletedTask;
+    }
+
+    private Task OnShardErrorAsync(object? sender, EventSubErrorEventArgs args)
+    {
+        logger.LogWarning(
+            args.Exception,
+            "EventSub conduit shard {ShardKey} reported a websocket error",
+            (sender as IEventSubShardClient)?.ShardKey);
         return Task.CompletedTask;
     }
 

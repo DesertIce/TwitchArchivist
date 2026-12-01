@@ -51,6 +51,103 @@ public class EventSubConduitCleanupTests
     }
 
     [Fact]
+    public async Task ReconcileAsyncRepairsDisconnectedShardAndRestoresConnectedState()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await SeedConduitAsync(database.Services, "conduit-1", 1);
+        var helixClient = new RecordingHelixClient(
+            [new EventSubConduitRecord("conduit-1", 1, [new EventSubConduitShardRecord("0", "enabled", "session-0")])]);
+        var websocketClient = new RecordingEventSubWebsocketClient(["session-0", "session-1"]);
+        var runtimeStatusStore = new RuntimeStatusStore();
+        var coordinator = CreateCoordinator(database.Services, helixClient, websocketClient, runtimeStatusStore);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await websocketClient.CreatedShardClients.Single().TriggerDisconnectedAsync();
+        Assert.Equal("conduit-shard-disconnected", runtimeStatusStore.EventSubConnectionState);
+
+        await coordinator.ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal("session-1", helixClient.AssignedShards.Single().TransportSessionId);
+        Assert.Equal("conduit-connected", runtimeStatusStore.EventSubConnectionState);
+    }
+
+    [Fact]
+    public async Task ReconcileAsyncPartialRepairReportsAllActiveShards()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await SeedConduitAsync(database.Services, "conduit-1", 2);
+        var helixClient = new RecordingHelixClient(
+        [
+            new EventSubConduitRecord("conduit-1", 2,
+            [
+                new EventSubConduitShardRecord("0", "enabled", "session-0"),
+                new EventSubConduitShardRecord("1", "enabled", "session-1")
+            ])
+        ]);
+        var websocketClient = new RecordingEventSubWebsocketClient(["session-0", "session-1", "session-2"]);
+        var runtimeStatusStore = new RuntimeStatusStore();
+        var coordinator = CreateCoordinator(database.Services, helixClient, websocketClient, runtimeStatusStore, shardCount: 2);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        helixClient.RemoteConduits =
+        [
+            new EventSubConduitRecord("conduit-1", 2,
+            [
+                new EventSubConduitShardRecord("0", "websocket_disconnected", "session-0"),
+                new EventSubConduitShardRecord("1", "enabled", "session-1")
+            ])
+        ];
+
+        await coordinator.ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal("session-2", helixClient.AssignedShards.Single().TransportSessionId);
+        Assert.Equal(2, runtimeStatusStore.EventSubActiveShardCount);
+        Assert.Equal(0, runtimeStatusStore.EventSubDisabledShardCount);
+    }
+
+    [Fact]
+    public async Task ReconcileAsyncRestartsConduitAfterFailedRestart()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await SeedConduitAsync(database.Services, "conduit-1", 1);
+        var helixClient = new RecordingHelixClient(
+            [new EventSubConduitRecord("conduit-1", 1, [new EventSubConduitShardRecord("0", "enabled", "session-0")])]);
+        var websocketClient = new RecordingEventSubWebsocketClient(["session-0", "session-1"]);
+        var runtimeStatusStore = new RuntimeStatusStore();
+        var coordinator = CreateCoordinator(database.Services, helixClient, websocketClient, runtimeStatusStore);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        helixClient.GetConduitsException = new HttpRequestException("No such host is known.");
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => coordinator.RestartAsync(CancellationToken.None));
+        Assert.Equal("conduit-error", runtimeStatusStore.EventSubConnectionState);
+
+        helixClient.GetConduitsException = null;
+        await coordinator.ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal(2, websocketClient.CreatedShardClients.Count);
+        Assert.Equal("session-1", helixClient.AssignedShards.Single().TransportSessionId);
+        Assert.Equal("conduit-connected", runtimeStatusStore.EventSubConnectionState);
+    }
+
+    [Fact]
+    public async Task ReconcileAsyncDoesNothingAfterStop()
+    {
+        await using var database = await CreateDatabaseAsync();
+        await SeedConduitAsync(database.Services, "conduit-1", 1);
+        var helixClient = new RecordingHelixClient(
+            [new EventSubConduitRecord("conduit-1", 1, [new EventSubConduitShardRecord("0", "enabled", "session-0")])]);
+        var websocketClient = new RecordingEventSubWebsocketClient(["session-0", "session-1"]);
+        var coordinator = CreateCoordinator(database.Services, helixClient, websocketClient);
+
+        await coordinator.StartAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
+        await coordinator.ReconcileAsync(CancellationToken.None);
+
+        Assert.Single(websocketClient.CreatedShardClients);
+    }
+
+    [Fact]
     public async Task RunOnceAsyncDeletesLegacyDirectWebsocketSubscriptions()
     {
         await using var database = await CreateDatabaseAsync();
@@ -89,18 +186,20 @@ public class EventSubConduitCleanupTests
     private static EventSubConduitCoordinator CreateCoordinator(
         IServiceProvider services,
         RecordingHelixClient helixClient,
-        RecordingEventSubWebsocketClient websocketClient)
+        RecordingEventSubWebsocketClient websocketClient,
+        RuntimeStatusStore? runtimeStatusStore = null,
+        int shardCount = 1)
     {
         return new EventSubConduitCoordinator(
             helixClient,
             websocketClient,
             CreateNotificationProcessor(services),
             services.GetRequiredService<IServiceScopeFactory>(),
-            new RuntimeStatusStore(),
+            runtimeStatusStore ?? new RuntimeStatusStore(),
             Options.Create(new TwitchOptions
             {
                 EventSubTransportMode = "conduit-websocket",
-                EventSubConduitShardCount = 1,
+                EventSubConduitShardCount = shardCount,
                 EventSubConduitAssignmentTimeoutSeconds = 1
             }),
             NullLogger<EventSubConduitCoordinator>.Instance,
@@ -193,6 +292,7 @@ public class EventSubConduitCleanupTests
         public IReadOnlyList<EventSubSubscriptionRecord> ExistingSubscriptions { get; set; } = [];
         public List<EventSubConduitShardRecord> AssignedShards { get; } = [];
         public List<string> DeletedSubscriptionIds { get; } = [];
+        public Exception? GetConduitsException { get; set; }
 
         public Task<string?> ResolveUserIdAsync(string twitchLogin, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<IReadOnlyList<TwitchChannelSearchResult>> SearchChannelsAsync(string query, CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -204,7 +304,10 @@ public class EventSubConduitCleanupTests
             DeletedSubscriptionIds.Add(subscriptionId);
             return Task.CompletedTask;
         }
-        public Task<IReadOnlyList<EventSubConduitRecord>> GetEventSubConduitsAsync(CancellationToken cancellationToken) => Task.FromResult(RemoteConduits);
+        public Task<IReadOnlyList<EventSubConduitRecord>> GetEventSubConduitsAsync(CancellationToken cancellationToken)
+            => GetConduitsException is null
+                ? Task.FromResult(RemoteConduits)
+                : Task.FromException<IReadOnlyList<EventSubConduitRecord>>(GetConduitsException);
         public Task<EventSubConduitRecord> CreateEventSubConduitAsync(int shardCount, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<EventSubConduitRecord> UpdateEventSubConduitAsync(string conduitId, int shardCount, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<IReadOnlyList<EventSubConduitShardRecord>> UpdateEventSubConduitShardsAsync(string conduitId, IReadOnlyList<EventSubConduitShardRecord> shards, CancellationToken cancellationToken)
@@ -273,10 +376,21 @@ public class EventSubConduitCleanupTests
         {
             ConnectionState = ConnectionState with { IsConnected = false, LastDisconnectedUtc = DateTimeOffset.UtcNow };
         }
+
+        public async Task TriggerDisconnectedAsync()
+        {
+            MarkDisconnected();
+            if (Disconnected is not null)
+            {
+                await Disconnected.Invoke(this, new EventSubDisconnectedEventArgs(SessionId));
+            }
+        }
     }
 
     private sealed class NoOpCoordinator : IEventSubConduitCoordinator
     {
+        public event Action? RepairRequested;
+
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ReconcileAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task RestartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -296,6 +410,8 @@ public class EventSubConduitCleanupTests
 
     private sealed class RateLimitedCoordinator : IEventSubConduitCoordinator
     {
+        public event Action? RepairRequested;
+
         public int CallCount { get; private set; }
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
