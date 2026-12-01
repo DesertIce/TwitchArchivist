@@ -7,7 +7,8 @@ public sealed class TwitchAccessTokenRefreshService(
     ITwitchAccessTokenProvider accessTokenProvider,
     ITwitchLiveStateSynchronizer liveStateSynchronizer,
     IOptions<TwitchOptions> twitchOptions,
-    ILogger<TwitchAccessTokenRefreshService> logger) : BackgroundService
+    ILogger<TwitchAccessTokenRefreshService> logger,
+    TimeProvider timeProvider) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -16,27 +17,27 @@ public sealed class TwitchAccessTokenRefreshService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = timeProvider.GetUtcNow();
             var tokenRefreshInterval = ResolveInterval(twitchOptions.Value.AppAccessTokenRefreshPollingIntervalSeconds);
             var liveStateFallbackInterval = ResolveInterval(twitchOptions.Value.LiveStateFallbackPollingIntervalSeconds);
 
             if (now >= nextTokenRefreshUtc)
             {
                 await RefreshTokensAsync(stoppingToken);
-                nextTokenRefreshUtc = DateTimeOffset.UtcNow + tokenRefreshInterval;
+                nextTokenRefreshUtc = timeProvider.GetUtcNow() + tokenRefreshInterval;
             }
 
             if (now >= nextLiveStatePollUtc)
             {
                 await PollLiveStateFallbackAsync(stoppingToken);
-                nextLiveStatePollUtc = DateTimeOffset.UtcNow + liveStateFallbackInterval;
+                nextLiveStatePollUtc = timeProvider.GetUtcNow() + liveStateFallbackInterval;
             }
 
             var delay = ComputeDelay(nextTokenRefreshUtc, nextLiveStatePollUtc);
 
             try
             {
-                await Task.Delay(delay, stoppingToken);
+                await Task.Delay(delay, timeProvider, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -93,10 +94,10 @@ public sealed class TwitchAccessTokenRefreshService(
     private static TimeSpan ResolveInterval(int intervalSeconds) =>
         TimeSpan.FromSeconds(Math.Max(1, intervalSeconds));
 
-    private static TimeSpan ComputeDelay(DateTimeOffset nextTokenRefreshUtc, DateTimeOffset nextLiveStatePollUtc)
+    private TimeSpan ComputeDelay(DateTimeOffset nextTokenRefreshUtc, DateTimeOffset nextLiveStatePollUtc)
     {
         var nextWorkUtc = nextTokenRefreshUtc <= nextLiveStatePollUtc ? nextTokenRefreshUtc : nextLiveStatePollUtc;
-        var delay = nextWorkUtc - DateTimeOffset.UtcNow;
+        var delay = nextWorkUtc - timeProvider.GetUtcNow();
         return delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(1);
     }
 }
