@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    # Windows: the app targets Windows services and the integration tests exercise the PowerShell service scripts.
+    runs-on: windows-latest
+
+    env:
+      DOTNET_VERSION: 10.0.x
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Restore dependencies
+        run: dotnet restore TwitchArchivist.slnx
+
+      - name: Run tests
+        run: dotnet test TwitchArchivist.slnx --configuration Release --no-restore
