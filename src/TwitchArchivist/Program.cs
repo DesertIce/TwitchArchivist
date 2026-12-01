@@ -61,7 +61,9 @@ builder.Services.AddSingleton<EventSubConduitCleanupService>();
 builder.Services.AddTwitchLibEventSubWebsockets();
 builder.Services.AddSingleton<IEventSubWebsocketClient>(serviceProvider =>
 {
-    var adapter = new TwitchLibEventSubWebsocketClientAdapter(serviceProvider.GetRequiredService<TwitchLib.EventSub.Websockets.EventSubWebsocketClient>());
+    var adapter = new TwitchLibEventSubWebsocketClientAdapter(
+        serviceProvider.GetRequiredService<TwitchLib.EventSub.Websockets.EventSubWebsocketClient>(),
+        serviceProvider.GetRequiredService<ILoggerFactory>());
     adapter.Attach();
     return adapter;
 });

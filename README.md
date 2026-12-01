@@ -265,6 +265,9 @@ Operational notes:
 - The example config files currently use `conduit-websocket`.
 - If the setting is absent, the code falls back to direct `websocket`.
 - Runtime status surfaces the active transport mode, conduit id, configured shards, active shards, disabled shards, last shard assignment error, last reconcile error, and last rate-limit timestamp.
+- Conduit recovery is automatic. A shard disconnect (or Twitch disabling a shard) triggers a repair pass about a second later instead of waiting for `EventSubConduitReconcileIntervalSeconds`. If the conduit is down entirely (failed startup, failed manual reconnect, or the conduit was removed on Twitch), the next maintenance pass rebuilds it.
+- Failed maintenance passes retry with exponential backoff starting at `EventSubRetryBaseDelaySeconds` and capped at `EventSubConduitReconcileIntervalSeconds`, so an outage retries quickly without spinning.
+- The Diagnostics page's **Reconnect EventSub** button finishes its restart even if the page request is closed or times out.
 
 ## Archive job flow
 

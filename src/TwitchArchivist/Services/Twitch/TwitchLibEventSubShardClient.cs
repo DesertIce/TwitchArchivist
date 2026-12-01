@@ -70,7 +70,7 @@ public sealed class TwitchLibEventSubShardClient : IEventSubShardClient
             LastWelcomeUtc = _timeProvider.GetUtcNow()
         };
 
-        return Connected?.Invoke(sender, new EventSubConnectedEventArgs(args.IsRequestedReconnect, SessionId)) ?? Task.CompletedTask;
+        return Connected?.Invoke(this, new EventSubConnectedEventArgs(args.IsRequestedReconnect, SessionId)) ?? Task.CompletedTask;
     }
 
     private Task OnWebsocketDisconnectedAsync(object? sender, WebsocketDisconnectedArgs args)
@@ -82,7 +82,7 @@ public sealed class TwitchLibEventSubShardClient : IEventSubShardClient
             LastDisconnectedUtc = _timeProvider.GetUtcNow()
         };
 
-        return Disconnected?.Invoke(sender, new EventSubDisconnectedEventArgs(SessionId)) ?? Task.CompletedTask;
+        return Disconnected?.Invoke(this, new EventSubDisconnectedEventArgs(SessionId)) ?? Task.CompletedTask;
     }
 
     private Task OnWebsocketReconnectedAsync(object? sender, WebsocketReconnectedArgs args)
@@ -94,24 +94,24 @@ public sealed class TwitchLibEventSubShardClient : IEventSubShardClient
             LastReconnectedUtc = _timeProvider.GetUtcNow()
         };
 
-        return Reconnected?.Invoke(sender, new EventSubReconnectedEventArgs(SessionId)) ?? Task.CompletedTask;
+        return Reconnected?.Invoke(this, new EventSubReconnectedEventArgs(SessionId)) ?? Task.CompletedTask;
     }
 
     private Task OnErrorOccurredAsync(object? sender, ErrorOccuredArgs args)
-        => ErrorOccurred?.Invoke(sender, new EventSubErrorEventArgs(args.Exception)) ?? Task.CompletedTask;
+        => ErrorOccurred?.Invoke(this, new EventSubErrorEventArgs(args.Exception)) ?? Task.CompletedTask;
 
     private Task OnConduitShardDisabledAsync(object? sender, ConduitShardDisabledArgs args)
-        => ShardDisabled?.Invoke(sender, new EventSubShardDisabledEventArgs(ShardKey, SessionId)) ?? Task.CompletedTask;
+        => ShardDisabled?.Invoke(this, new EventSubShardDisabledEventArgs(ShardKey, SessionId)) ?? Task.CompletedTask;
 
     private Task OnStreamOnlineAsync(object? sender, StreamOnlineArgs args)
-        => StreamOnline?.Invoke(sender, new EventSubStreamOnlineEventArgs(
+        => StreamOnline?.Invoke(this, new EventSubStreamOnlineEventArgs(
             args.Payload.Event.BroadcasterUserLogin,
             args.Payload.Event.BroadcasterUserId,
             args.Payload.Event.Id,
             args.Payload.Event.StartedAt)) ?? Task.CompletedTask;
 
     private Task OnStreamOfflineAsync(object? sender, StreamOfflineArgs args)
-        => StreamOffline?.Invoke(sender, new EventSubStreamOfflineEventArgs(
+        => StreamOffline?.Invoke(this, new EventSubStreamOfflineEventArgs(
             args.Payload.Event.BroadcasterUserLogin,
             args.Payload.Event.BroadcasterUserId)) ?? Task.CompletedTask;
 }
