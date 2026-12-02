@@ -23,6 +23,22 @@ public class TwitchDownloaderFailureClassifierTests
     }
 
     [Fact]
+    public void ToUserFacingMessage_ExplainsInvalidVodFailure()
+    {
+        const string rawFailure = """
+            Unhandled exception. System.AggregateException: One or more errors occurred. (Invalid VOD, deleted/expired VOD possibly?)
+             ---> System.NullReferenceException: Invalid VOD, deleted/expired VOD possibly?
+               at TwitchDownloaderCore.VideoDownloader.DownloadAsyncImpl(FileInfo outputFileInfo, FileStream outputFs, CancellationToken cancellationToken)
+            """;
+
+        var message = TwitchDownloaderFailureClassifier.ToUserFacingMessage("123456789", rawFailure);
+
+        Assert.Equal(
+            "TwitchDownloader could not load video info for VOD 123456789. If the VOD still plays on Twitch, the installed TwitchDownloaderCLI is likely out of date with Twitch's API; update it from Diagnostics and retry the job. Otherwise the VOD was deleted or made private.",
+            message);
+    }
+
+    [Fact]
     public void ToUserFacingMessage_PreservesUnknownFailureDetail()
     {
         const string rawFailure = "unexpected downloader failure";

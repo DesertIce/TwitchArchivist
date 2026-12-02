@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using TwitchArchivist.Models;
 using TwitchArchivist.Services.Twitch;
@@ -18,7 +19,7 @@ public class TwitchDownloaderRunnerTests
             ExecutablePath = executablePath,
             DownloadInactivityTimeoutSeconds = 1,
             DownloadWatchIntervalSeconds = 1
-        }));
+        }), NullLogger<TwitchDownloaderRunner>.Instance);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -40,7 +41,7 @@ public class TwitchDownloaderRunnerTests
             ExecutablePath = executablePath,
             DownloadInactivityTimeoutSeconds = 1,
             DownloadWatchIntervalSeconds = 1
-        }));
+        }), NullLogger<TwitchDownloaderRunner>.Instance);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -63,7 +64,7 @@ public class TwitchDownloaderRunnerTests
             ExecutablePath = executablePath,
             DownloadInactivityTimeoutSeconds = 5,
             DownloadWatchIntervalSeconds = 1
-        }));
+        }), NullLogger<TwitchDownloaderRunner>.Instance);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -75,6 +76,64 @@ public class TwitchDownloaderRunnerTests
         Assert.True(collisionIndex >= 0, string.Join(" ", arguments));
         Assert.Equal("Overwrite", arguments[collisionIndex + 1]);
     }
+
+    [Fact]
+    public async Task DownloadVideoAsync_RequestsBestQualityThatTwitchServes()
+    {
+        using var tempDirectory = new TempDirectory();
+        var executablePath = CreateArgumentRecordingDownloader(tempDirectory.Path);
+        var outputPath = Path.Combine(tempDirectory.Path, "archive.mp4");
+        var runner = new TwitchDownloaderRunner(new FakeOptionsMonitor(new DownloaderOptions
+        {
+            ExecutablePath = executablePath,
+            DownloadInactivityTimeoutSeconds = 5,
+            DownloadWatchIntervalSeconds = 1
+        }), NullLogger<TwitchDownloaderRunner>.Instance);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var result = await runner.DownloadVideoAsync("vod-with-info", outputPath, timeout.Token);
+
+        Assert.True(result.Succeeded);
+        var arguments = await File.ReadAllLinesAsync(outputPath + ".args", timeout.Token);
+        var qualityIndex = Array.IndexOf(arguments, "--quality");
+        Assert.True(qualityIndex >= 0, string.Join(" ", arguments));
+        Assert.Equal("1080p60", arguments[qualityIndex + 1]);
+    }
+
+    [Fact]
+    public async Task DownloadVideoAsync_LetsDownloaderChooseQualityWhenInfoFails()
+    {
+        using var tempDirectory = new TempDirectory();
+        var executablePath = CreateArgumentRecordingDownloader(tempDirectory.Path);
+        var outputPath = Path.Combine(tempDirectory.Path, "archive.mp4");
+        var runner = new TwitchDownloaderRunner(new FakeOptionsMonitor(new DownloaderOptions
+        {
+            ExecutablePath = executablePath,
+            DownloadInactivityTimeoutSeconds = 5,
+            DownloadWatchIntervalSeconds = 1
+        }), NullLogger<TwitchDownloaderRunner>.Instance);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var result = await runner.DownloadVideoAsync("vod-1", outputPath, timeout.Token);
+
+        Assert.True(result.Succeeded);
+        var arguments = await File.ReadAllLinesAsync(outputPath + ".args", timeout.Token);
+        Assert.DoesNotContain("--quality", arguments);
+    }
+
+    private const string InfoM3u8 = """
+        #EXTM3U
+        #EXT-X-SESSION-DATA:DATA-ID="com.amazon.ivs.unavailable-media",VALUE="W10="
+        #EXT-X-STREAM-INF:BANDWIDTH=7385383,CODECS="avc1.4D402A,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=57.520STABLE-VARIANT-ID="1080p60",IVS-NAME="1080p60"
+        https://example.invalid/1080p60/index-dvr.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=2998374,CODECS="avc1.4D401F,mp4a.40.2",RESOLUTION=1280x720,FRAME-RATE=54.472STABLE-VARIANT-ID="720p60",IVS-NAME="720p60"
+        https://example.invalid/720p60/index-dvr.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=197075,CODECS="mp4a.40.2",STABLE-VARIANT-ID="audio_only",IVS-NAME="Audio Only"
+        https://example.invalid/audio_only/index-dvr.m3u8
+        #EXT-X-ENDLIST
+        """;
 
     private static string CreateHungDownloader(string directoryPath)
     {
@@ -89,6 +148,9 @@ public class TwitchDownloaderRunnerTests
                 path,
                 """
                 #!/usr/bin/env bash
+                if [[ "$1" == "info" ]]; then
+                  exit 1
+                fi
                 while true; do
                   sleep 1
                 done
@@ -110,6 +172,11 @@ public class TwitchDownloaderRunnerTests
                 directoryPath,
                 "WritingDownloader",
                 """
+                if (args.Length > 0 && args[0] == "info")
+                {
+                    Environment.Exit(1);
+                }
+
                 var outputPath = string.Empty;
                 for (var index = 0; index < args.Length - 1; index += 1)
                 {
@@ -139,6 +206,9 @@ public class TwitchDownloaderRunnerTests
                 path,
                 """
                 #!/usr/bin/env bash
+                if [[ "$1" == "info" ]]; then
+                  exit 1
+                fi
                 output_path=""
                 while [[ $# -gt 0 ]]; do
                   case "$1" in
@@ -172,7 +242,20 @@ public class TwitchDownloaderRunnerTests
             return CreateDotnetExecutable(
                 directoryPath,
                 "ArgumentRecordingDownloader",
-                """
+                $$""""
+                if (args.Length > 0 && args[0] == "info")
+                {
+                    if (args.Contains("vod-with-info"))
+                    {
+                        Console.Write("""
+                {{InfoM3u8}}
+                """);
+                        return;
+                    }
+
+                    Environment.Exit(1);
+                }
+
                 var outputPath = string.Empty;
                 for (var index = 0; index < args.Length - 1; index += 1)
                 {
@@ -189,15 +272,24 @@ public class TwitchDownloaderRunnerTests
                 }
 
                 await File.WriteAllLinesAsync(outputPath + ".args", args);
-                """);
+                """");
         }
         else
         {
             var path = Path.Combine(directoryPath, "argument-recording-downloader");
             File.WriteAllText(
                 path,
-                """
+                $$"""
                 #!/usr/bin/env bash
+                if [[ "$1" == "info" ]]; then
+                  if [[ " $* " == *" vod-with-info "* ]]; then
+                    cat <<'M3U8'
+                {{InfoM3u8}}
+                M3U8
+                    exit 0
+                  fi
+                  exit 1
+                fi
                 output_path=""
                 args=("$@")
                 while [[ $# -gt 0 ]]; do
@@ -228,6 +320,11 @@ public class TwitchDownloaderRunnerTests
             directoryPath,
             "HungDownloader",
             """
+            if (args.Length > 0 && args[0] == "info")
+            {
+                Environment.Exit(1);
+            }
+
             await Task.Delay(TimeSpan.FromHours(1));
             """);
     }
