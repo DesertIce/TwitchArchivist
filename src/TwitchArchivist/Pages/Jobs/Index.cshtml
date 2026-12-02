@@ -14,6 +14,15 @@
         </div>
     </div>
 
+    @if (string.Equals(Model.RetryStatus, IndexModel.RetryStatusQueued, StringComparison.Ordinal))
+    {
+        <p class="field-hint success">Job @Model.RetriedJobId was queued for retry.</p>
+    }
+    else if (string.Equals(Model.RetryStatus, IndexModel.RetryStatusNotRetryable, StringComparison.Ordinal))
+    {
+        <p class="field-hint error">Job @Model.RetriedJobId could not be retried. Only failed jobs with a matched VOD can be retried.</p>
+    }
+
     <form method="get" class="toolbar">
         <div class="toolbar-group">
             <div>
@@ -70,7 +79,15 @@
                 {
                     <tr>
                         <td>@job.ChannelConfiguration.TwitchLogin</td>
-                        <td><span class="badge @UiBadges.JobStatusBadgeClass(job.Status)">@UiBadges.JobStatusLabel(job.Status)</span></td>
+                        <td>
+                            <span class="badge @UiBadges.JobStatusBadgeClass(job.Status)">@UiBadges.JobStatusLabel(job.Status)</span>
+                            @if (IndexModel.CanRetry(job))
+                            {
+                                <form method="post" class="job-retry-form" asp-page-handler="Retry" asp-route-id="@job.Id" asp-route-status="@Model.Status" asp-route-channel="@Model.Channel">
+                                    <button type="submit" class="button-ghost">Retry</button>
+                                </form>
+                            }
+                        </td>
                         <td><span class="badge neutral">@job.TriggerSource</span></td>
                         <td>
                             <span class="relative-time" data-utc="@job.CreatedUtc.ToString("u")"></span>
@@ -80,7 +97,15 @@
                         <td>
                             @if (job.LastError is not null)
                             {
-                                <span class="mono">@job.LastError</span>
+                                var errorSummary = IndexModel.ErrorSummary(job.LastError);
+                                <span class="mono">@errorSummary</span>
+                                @if (!string.Equals(errorSummary, job.LastError.Trim(), StringComparison.Ordinal))
+                                {
+                                    <details class="expandable job-error-details" data-preserve-open-key="job-error-@job.Id">
+                                        <summary>Show full error</summary>
+                                        <pre>@job.LastError.Trim()</pre>
+                                    </details>
+                                }
                             }
                             else
                             {
