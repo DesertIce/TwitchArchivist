@@ -507,6 +507,10 @@ button:hover, .button-link:hover {
     color: white;
 }
 
+.job-retry-form {
+    margin-top: 0.5rem;
+}
+
 .button-danger {
     background: #991b1b;
     box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
@@ -874,6 +878,26 @@ details.expandable > summary::-webkit-details-marker {
 
 details.expandable[open] > summary {
     margin-bottom: 0.4rem;
+}
+
+.job-error-details {
+    margin-top: 0.4rem;
+    font-size: 0.85rem;
+}
+
+.job-error-details pre {
+    margin: 0;
+    padding: 0.5rem 0.65rem;
+    max-height: 24rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: rgba(0, 0, 0, 0.35);
+    border-radius: 0.35rem;
+    border: 1px solid var(--border);
+    font-family: var(--mono-font);
+    font-size: 0.82rem;
+    color: var(--danger-text);
 }
 
 .kv-card {

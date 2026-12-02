@@ -125,6 +125,15 @@
                 const html = await response.text();
                 const parser = new DOMParser();
                 const doc = parser.parseFromString(html, "text/html");
+                // Keep expanded <details> open across the panel swap.
+                const openKeys = new Set(
+                    Array.from(document.querySelectorAll("details[data-preserve-open-key][open]"))
+                        .map((details) => details.getAttribute("data-preserve-open-key")));
+                for (const details of doc.querySelectorAll("details[data-preserve-open-key]")) {
+                    if (openKeys.has(details.getAttribute("data-preserve-open-key"))) {
+                        details.open = true;
+                    }
+                }
                 for (const oldPanel of livePanels()) {
                     const id = oldPanel.getAttribute("data-live-panel");
                     if (!id) continue;
