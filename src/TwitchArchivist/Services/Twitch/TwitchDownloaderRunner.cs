@@ -6,9 +6,11 @@ using TwitchArchivist.Models;
 namespace TwitchArchivist.Services.Twitch;
 
 public class TwitchDownloaderRunner(
-    IOptionsMonitor<DownloaderOptions> downloaderOptions) : ITwitchDownloaderRunner
+    IOptionsMonitor<DownloaderOptions> downloaderOptions,
+    ILogger<TwitchDownloaderRunner> logger) : ITwitchDownloaderRunner
 {
     private const int WatchdogExitCode = -2;
+    private static readonly TimeSpan QualityProbeTimeout = TimeSpan.FromSeconds(60);
 
     public async Task<TwitchDownloaderResult> DownloadVideoAsync(string vodId, string outputPath, CancellationToken cancellationToken)
     {
@@ -25,17 +27,9 @@ public class TwitchDownloaderRunner(
             Directory.CreateDirectory(outputDirectory);
         }
 
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = executablePath,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            }
-        };
+        var quality = await ResolveBestAvailableQualityAsync(executablePath, vodId, cancellationToken);
+
+        using var process = CreateProcess(executablePath);
 
         process.StartInfo.ArgumentList.Add("videodownload");
         process.StartInfo.ArgumentList.Add("--id");
@@ -44,6 +38,11 @@ public class TwitchDownloaderRunner(
         process.StartInfo.ArgumentList.Add(outputPath);
         process.StartInfo.ArgumentList.Add("--collision");
         process.StartInfo.ArgumentList.Add("Overwrite");
+        if (quality is not null)
+        {
+            process.StartInfo.ArgumentList.Add("--quality");
+            process.StartInfo.ArgumentList.Add(quality);
+        }
 
         process.Start();
 
@@ -103,6 +102,76 @@ public class TwitchDownloaderRunner(
             throw;
         }
     }
+
+    private async Task<string?> ResolveBestAvailableQualityAsync(
+        string executablePath,
+        string vodId,
+        CancellationToken cancellationToken)
+    {
+        using var process = CreateProcess(executablePath);
+        process.StartInfo.ArgumentList.Add("info");
+        process.StartInfo.ArgumentList.Add("--id");
+        process.StartInfo.ArgumentList.Add(vodId);
+        process.StartInfo.ArgumentList.Add("--format");
+        process.StartInfo.ArgumentList.Add("M3U8");
+        process.StartInfo.ArgumentList.Add("--banner");
+        process.StartInfo.ArgumentList.Add("false");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(QualityProbeTimeout);
+        try
+        {
+            process.Start();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
+
+            var quality = process.ExitCode == 0
+                ? TwitchDownloaderQualitySelector.SelectBestAvailableQuality(stdout)
+                : null;
+            if (quality is null)
+            {
+                logger.LogWarning(
+                    "Could not determine the best available quality for VOD {VodId} (exit code {ExitCode}); TwitchDownloaderCLI will choose the quality. Output: {ProbeOutput}",
+                    vodId,
+                    process.ExitCode,
+                    string.Join(Environment.NewLine, [stderr, stdout]).Trim());
+                return null;
+            }
+
+            logger.LogInformation("Selected quality {Quality} for VOD {VodId}", quality, vodId);
+            return quality;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            KillProcessTree(process);
+            logger.LogWarning(
+                "Timed out after {Timeout} determining the best available quality for VOD {VodId}; TwitchDownloaderCLI will choose the quality",
+                QualityProbeTimeout,
+                vodId);
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            KillProcessTree(process);
+            throw;
+        }
+    }
+
+    private static Process CreateProcess(string executablePath) =>
+        new()
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = executablePath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }
+        };
 
     private static async Task IgnoreCancellationAsync(Task task)
     {
