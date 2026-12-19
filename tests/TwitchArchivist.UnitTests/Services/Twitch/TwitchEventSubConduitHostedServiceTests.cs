@@ -73,7 +73,7 @@ public class TwitchEventSubConduitHostedServiceTests
 
         Assert.Equal(1, helixClient.CreateConduitCallCount);
         Assert.Equal(0, helixClient.UpdateConduitCallCount);
-        Assert.Equal(["session-0", "session-1"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId).ToArray());
+        Assert.Equal(["session-0", "session-1"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId));
 
         await using var scope = database.Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TwitchArchivistDbContext>();
@@ -241,7 +241,7 @@ public class TwitchEventSubConduitHostedServiceTests
         Assert.True(reconnected);
         Assert.Equal(4, websocketFactory.CreatedShardClients.Count);
         Assert.Equal([1, 1], originalDisconnectCounts);
-        Assert.Equal(["session-2", "session-3"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId).ToArray());
+        Assert.Equal(["session-2", "session-3"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId));
         Assert.Equal("conduit-connected", runtimeStatusStore.EventSubConnectionState);
         Assert.True(subscriptionSynchronizer.CallCount > subscriptionCallsAfterStart);
     }
@@ -439,7 +439,7 @@ public class TwitchEventSubConduitHostedServiceTests
 
         Assert.Equal(1, websocketFactory.CreatedShardClients[1].DisconnectCount);
         Assert.Equal(4, websocketFactory.CreatedShardClients.Count);
-        Assert.Equal(["session-2", "session-3"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId).ToArray());
+        Assert.Equal(["session-2", "session-3"], helixClient.AssignedShards.OrderBy(x => x.ShardId).Select(x => x.TransportSessionId));
     }
 
     private static EventSubConduitCoordinator CreateCoordinator(

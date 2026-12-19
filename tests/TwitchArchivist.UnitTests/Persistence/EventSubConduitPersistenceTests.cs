@@ -84,7 +84,7 @@ public class EventSubConduitPersistenceTests
             Assert.Equal("conduit-1", conduit.TwitchConduitId);
             Assert.Equal(3, conduit.ShardCount);
 
-            var shard = Assert.Single(conduit.Shards.Where(x => x.ShardId == 1));
+            var shard = Assert.Single(conduit.Shards, x => x.ShardId == 1);
             Assert.Equal("session-b", shard.TransportSessionId);
             Assert.Equal("enabled", shard.Status);
             Assert.Equal(now.AddSeconds(1), shard.LastWelcomeUtc);
