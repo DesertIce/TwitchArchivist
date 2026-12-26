@@ -6,7 +6,8 @@ using TwitchArchivist.Services.Twitch;
 
 namespace TwitchArchivist.UnitTests.Services.Twitch;
 
-public class TwitchDownloaderRunnerTests
+public class TwitchDownloaderRunnerTests(TwitchDownloaderRunnerTests.WindowsArgumentRecorder argumentRecorder)
+    : IClassFixture<TwitchDownloaderRunnerTests.WindowsArgumentRecorder>
 {
     [Fact]
     public async Task DownloadVideoAsync_FailsAndTerminatesDownloaderWhenNoProgressIsObserved()
@@ -235,12 +236,22 @@ public class TwitchDownloaderRunnerTests
         }
     }
 
-    private static string CreateArgumentRecordingDownloader(string directoryPath)
+    public sealed class WindowsArgumentRecorder : IDisposable
     {
-        if (OperatingSystem.IsWindows())
+        private readonly Lazy<string> _executablePath;
+        private TempDirectory? _directory;
+
+        public WindowsArgumentRecorder() => _executablePath = new(Publish);
+
+        public string ExecutablePath => _executablePath.Value;
+
+        public void Dispose() => _directory?.Dispose();
+
+        private string Publish()
         {
+            _directory = new TempDirectory();
             return CreateDotnetExecutable(
-                directoryPath,
+                _directory.Path,
                 "ArgumentRecordingDownloader",
                 $$""""
                 if (args.Length > 0 && args[0] == "info")
@@ -273,6 +284,14 @@ public class TwitchDownloaderRunnerTests
 
                 await File.WriteAllLinesAsync(outputPath + ".args", args);
                 """");
+        }
+    }
+
+    private string CreateArgumentRecordingDownloader(string directoryPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return argumentRecorder.ExecutablePath;
         }
         else
         {
