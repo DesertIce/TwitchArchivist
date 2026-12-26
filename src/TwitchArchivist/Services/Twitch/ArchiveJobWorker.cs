@@ -13,6 +13,7 @@ public class ArchiveJobWorker(
     ITwitchDownloaderRunner twitchDownloaderRunner,
     IOptions<TwitchOptions> twitchOptions,
     IOptions<DownloaderOptions> downloaderOptions,
+    TimeProvider timeProvider,
     ILogger<ArchiveJobWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -272,20 +273,24 @@ public class ArchiveJobWorker(
         }
 
         var options = twitchOptions.Value;
+        var maxAttempts = Math.Max(1, options.VodDiscoveryRetryCount);
         var initialDelay = TimeSpan.FromSeconds(Math.Max(0, options.VodDiscoveryInitialDelaySeconds));
-        if (initialDelay > TimeSpan.Zero)
-        {
-            await Task.Delay(initialDelay, cancellationToken);
-        }
+        var retryDelay = TimeSpan.FromSeconds(Math.Max(1, options.VodDiscoveryRetryDelaySeconds));
 
-        for (var attempt = 0; attempt < Math.Max(1, options.VodDiscoveryRetryCount); attempt += 1)
+        for (var attempt = 0; attempt < maxAttempts; attempt += 1)
         {
+            var delay = attempt == 0 ? initialDelay : retryDelay;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, timeProvider, cancellationToken);
+            }
+
             logger.LogInformation(
                 "Archive job {ArchiveJobId} for channel {ChannelLogin} is checking Twitch for a VOD (attempt {Attempt}/{MaxAttempts}, created-after cutoff {CreatedAfterUtc})",
                 archiveJobId,
                 channelLogin,
                 attempt + 1,
-                Math.Max(1, options.VodDiscoveryRetryCount),
+                maxAttempts,
                 createdAfterUtc);
             var vod = await twitchHelixClient.GetLatestArchiveVodAsync(
                 broadcasterUserId,
@@ -301,10 +306,9 @@ public class ArchiveJobWorker(
                     vod.CreatedAtUtc);
                 return vod;
             }
-
-            await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, options.VodDiscoveryRetryDelaySeconds)), cancellationToken);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return null;
     }
 
