@@ -27,6 +27,7 @@ public class ArchiveJobWorkerTests
             downloaderRunner,
             Options.Create(new TwitchOptions()),
             Options.Create(new DownloaderOptions()),
+            TimeProvider.System,
             NullLogger<ArchiveJobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
@@ -59,6 +60,7 @@ public class ArchiveJobWorkerTests
             downloaderRunner,
             Options.Create(new TwitchOptions()),
             Options.Create(new DownloaderOptions { MaxConcurrentDownloads = 3 }),
+            TimeProvider.System,
             NullLogger<ArchiveJobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
@@ -91,6 +93,7 @@ public class ArchiveJobWorkerTests
             downloaderRunner,
             Options.Create(new TwitchOptions()),
             Options.Create(new DownloaderOptions { MaxConcurrentDownloads = 0 }),
+            TimeProvider.System,
             NullLogger<ArchiveJobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
@@ -126,6 +129,7 @@ public class ArchiveJobWorkerTests
             new ThrowingDownloaderRunner(new InvalidOperationException("downloader crashed")),
             Options.Create(new TwitchOptions()),
             Options.Create(new DownloaderOptions()),
+            TimeProvider.System,
             NullLogger<ArchiveJobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
@@ -159,6 +163,7 @@ public class ArchiveJobWorkerTests
             new SuccessfulDownloaderRunner(),
             Options.Create(new TwitchOptions()),
             Options.Create(new DownloaderOptions()),
+            TimeProvider.System,
             NullLogger<ArchiveJobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
@@ -178,7 +183,63 @@ public class ArchiveJobWorkerTests
         }
     }
 
-    private static async Task SeedRunnableJobsAsync(IServiceProvider services, int count, string? alias = null)
+    [Theory]
+    [InlineData(0, 0, 30, null, 0)]
+    [InlineData(0, 1, 30, null, 0)]
+    [InlineData(5, 3, 30, null, 5, 35, 65)]
+    [InlineData(-1, 3, 0, null, 0, 1, 2)]
+    [InlineData(5, 3, 7, 1, 5)]
+    [InlineData(5, 3, 7, 2, 5, 12)]
+    [InlineData(5, 3, 7, 3, 5, 12, 19)]
+    public async Task ExecuteAsync_WaitsOnlyBeforeVodLookups(
+        int initialDelay, int retryCount, int retryDelay, int? foundOnAttempt, params int[] lookupSeconds)
+    {
+        await using var database = await CreateDatabaseAsync();
+        await SeedRunnableJobsAsync(database.Services, 1, hasVod: false);
+
+        var clock = new RecordingTimeProvider();
+        var helixClient = new RecordingVodHelixClient(clock, foundOnAttempt);
+        using var worker = new ArchiveJobWorker(
+            database.Services.GetRequiredService<IServiceScopeFactory>(),
+            new ArchiveJobQueue(),
+            helixClient,
+            new SuccessfulDownloaderRunner(),
+            Options.Create(new TwitchOptions
+            {
+                VodDiscoveryInitialDelaySeconds = initialDelay,
+                VodDiscoveryRetryCount = retryCount,
+                VodDiscoveryRetryDelaySeconds = retryDelay
+            }),
+            Options.Create(new DownloaderOptions()),
+            clock,
+            NullLogger<ArchiveJobWorker>.Instance);
+
+        await worker.StartAsync(CancellationToken.None);
+        try
+        {
+            var status = foundOnAttempt is null ? ArchiveJobStatus.Failed : ArchiveJobStatus.Succeeded;
+            var job = await WaitForSingleJobStatusAsync(database.Services, status, TimeSpan.FromSeconds(3));
+
+            Assert.Equal(lookupSeconds.Select(seconds => TimeSpan.FromSeconds(seconds)), helixClient.LookupTimes);
+            Assert.Equal(helixClient.LookupTimes[^1], clock.Elapsed);
+            Assert.NotNull(job.CompletedUtc);
+            if (foundOnAttempt is null)
+            {
+                Assert.Equal("No VOD was discoverable after the configured retry window.", job.LastError);
+            }
+            else
+            {
+                Assert.Equal("vod-found", job.VodId);
+            }
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task SeedRunnableJobsAsync(
+        IServiceProvider services, int count, string? alias = null, bool hasVod = true)
     {
         await using var scope = services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<TwitchArchivistDbContext>();
@@ -202,7 +263,7 @@ public class ArchiveJobWorkerTests
             {
                 ChannelConfigurationId = channel.Id,
                 TriggerSource = "test",
-                VodId = $"vod-{i}",
+                VodId = hasVod ? $"vod-{i}" : null,
                 Status = ArchiveJobStatus.Pending,
                 CreatedUtc = DateTimeOffset.UtcNow.AddMinutes(-i)
             });
@@ -337,7 +398,34 @@ public class ArchiveJobWorkerTests
             Task.FromResult(new TwitchDownloaderResult(true, 0, "downloaded", string.Empty));
     }
 
-    private sealed class ThrowingTwitchHelixClient : ITwitchHelixClient
+    private sealed class RecordingTimeProvider : TimeProvider
+    {
+        public TimeSpan Elapsed { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Elapsed += dueTime;
+            return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+        }
+    }
+
+    private sealed class RecordingVodHelixClient(RecordingTimeProvider clock, int? foundOnAttempt) : ThrowingTwitchHelixClient
+    {
+        public List<TimeSpan> LookupTimes { get; } = [];
+
+        public override Task<ArchiveVodRecord?> GetLatestArchiveVodAsync(
+            string broadcasterUserId,
+            DateTimeOffset? createdAfterUtc,
+            CancellationToken cancellationToken)
+        {
+            LookupTimes.Add(clock.Elapsed);
+            return Task.FromResult(LookupTimes.Count == foundOnAttempt
+                ? new ArchiveVodRecord("vod-found", DateTimeOffset.UnixEpoch)
+                : null);
+        }
+    }
+
+    private class ThrowingTwitchHelixClient : ITwitchHelixClient
     {
         public Task<string?> ResolveUserIdAsync(
             string twitchLogin,
@@ -351,7 +439,7 @@ public class ArchiveJobWorkerTests
             IReadOnlyList<string> twitchLogins,
             CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<ArchiveVodRecord?> GetLatestArchiveVodAsync(
+        public virtual Task<ArchiveVodRecord?> GetLatestArchiveVodAsync(
             string broadcasterUserId,
             DateTimeOffset? createdAfterUtc,
             CancellationToken cancellationToken) => throw new NotSupportedException();
